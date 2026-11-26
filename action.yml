@@ -1,0 +1,20 @@
+name: Flaky Radar upload
+description: Send Playwright or Flutter test attempts to Flaky Radar in your Dynatrace environment.
+branding:
+  icon: activity
+  color: purple
+inputs:
+  report:
+    description: Path to the test report. Playwright JSON reporter output, or `flutter test --file-reporter json:<file>`.
+    required: true
+  dt-url:
+    description: >-
+      Environment URL without `.apps`, for example https://abc12345.live.dynatrace.com.
+      The app URL (https://abc12345.apps.dynatrace.com) answers 404 for ingest.
+    required: true
+  dt-token:
+    description: Platform token with the `openpipeline:events:ingest` scope only. Pass it from a secret.
+    required: true
+runs:
+  using: node24
+  main: dist/index.mjs
