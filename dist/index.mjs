@@ -225,7 +225,25 @@ function playwrightEvents(report, context) {
 }
 
 // src/main.ts
-var BATCH_SIZE = 1e3;
+var MAX_REQUEST_BYTES = 1e6;
+function batches(events) {
+  const result = [];
+  let parts = [];
+  let bytes = 2;
+  for (const event of events) {
+    const part = JSON.stringify(event);
+    const size = Buffer.byteLength(part) + 1;
+    if (parts.length > 0 && bytes + size > MAX_REQUEST_BYTES) {
+      result.push({ body: `[${parts.join(",")}]`, count: parts.length });
+      parts = [];
+      bytes = 2;
+    }
+    parts.push(part);
+    bytes += size;
+  }
+  if (parts.length > 0) result.push({ body: `[${parts.join(",")}]`, count: parts.length });
+  return result;
+}
 function toEvents(text, context, fileMtimeMs) {
   if (isFlutterReport(text)) {
     const events = parseFlutterReport(text);
@@ -265,17 +283,29 @@ async function run(env = process.env) {
     return;
   }
   const endpoint = new URL("/platform/ingest/v1/events", dtUrl);
-  for (let start = 0; start < parsed.events.length; start += BATCH_SIZE) {
-    const response = await fetch(endpoint, {
-      method: "POST",
-      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-      body: JSON.stringify(parsed.events.slice(start, start + BATCH_SIZE))
-    });
-    if (!response.ok) {
-      const body = (await response.text()).slice(0, 1e3);
-      command("warning", `Flaky Radar upload failed: HTTP ${response.status} from ${endpoint.origin}. ${body}`);
-      return;
+  const total = parsed.events.length;
+  let sent = 0;
+  for (const { body, count } of batches(parsed.events)) {
+    let failure;
+    try {
+      const response = await fetch(endpoint, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+        body
+      });
+      if (response.ok) {
+        sent += count;
+        continue;
+      }
+      const message = (await response.text()).slice(0, 1e3);
+      const cap = response.status === 413 ? ` Each request is capped at ${MAX_REQUEST_BYTES} bytes.` : "";
+      failure = `HTTP ${response.status} from ${endpoint.origin}. ${message}${cap}`.replace(/\s+/g, " ");
+    } catch (error) {
+      const cause = error instanceof Error && error.cause instanceof Error ? `: ${error.cause.message}` : "";
+      failure = `${endpoint.origin} is unreachable (${error instanceof Error ? error.message : String(error)}${cause}).`;
     }
+    command("warning", `Flaky Radar upload failed: ${failure} ${total - sent} of ${total} events not sent.`);
+    return;
   }
   console.log(`Flaky Radar: uploaded ${parsed.events.length} ${parsed.format} attempts to ${endpoint.origin}`);
 }
