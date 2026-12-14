@@ -1,4 +1,4 @@
-/** Schema v0 attempt event, one per test attempt. The spec is PAPA-37661 "Event schema v0". */
+/** Schema v0 attempt event, one per test attempt. */
 export interface AttemptEventV0 {
   "flaky.schema.version": "0";
   timestamp: string;

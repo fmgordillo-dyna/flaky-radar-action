@@ -5,8 +5,28 @@ import { flutterEvents, isFlutterReport, parseFlutterReport, reportStartMs } fro
 import { isPlaywrightReport, playwrightEvents } from "./playwright.ts";
 import type { AttemptEventV0 } from "./schemaV0.ts";
 
-// shortcut: 1000 events (about 1 MB) per request is a guess under the ingest request limit; check it on a 413.
-const BATCH_SIZE = 1000;
+// shortcut: 1 MB is a guess under the ingest request limit; confirm it on the pilot tenant.
+export const MAX_REQUEST_BYTES = 1_000_000;
+
+/** Packs events into as few JSON array bodies as possible, each at most MAX_REQUEST_BYTES. An oversized single event gets its own body. */
+function batches(events: AttemptEventV0[]): { body: string; count: number }[] {
+  const result: { body: string; count: number }[] = [];
+  let parts: string[] = [];
+  let bytes = 2; // "[" and "]"
+  for (const event of events) {
+    const part = JSON.stringify(event);
+    const size = Buffer.byteLength(part) + 1; // plus the comma
+    if (parts.length > 0 && bytes + size > MAX_REQUEST_BYTES) {
+      result.push({ body: `[${parts.join(",")}]`, count: parts.length });
+      parts = [];
+      bytes = 2;
+    }
+    parts.push(part);
+    bytes += size;
+  }
+  if (parts.length > 0) result.push({ body: `[${parts.join(",")}]`, count: parts.length });
+  return result;
+}
 
 /** Picks the parser from the report content, so the workflow does not name the framework. */
 export function toEvents(
@@ -56,18 +76,30 @@ export async function run(env: NodeJS.ProcessEnv = process.env): Promise<void> {
     return;
   }
   const endpoint = new URL("/platform/ingest/v1/events", dtUrl);
-  for (let start = 0; start < parsed.events.length; start += BATCH_SIZE) {
-    const response = await fetch(endpoint, {
-      method: "POST",
-      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-      body: JSON.stringify(parsed.events.slice(start, start + BATCH_SIZE)),
-    });
-    if (!response.ok) {
+  const total = parsed.events.length;
+  let sent = 0;
+  for (const { body, count } of batches(parsed.events)) {
+    let failure: string;
+    try {
+      const response = await fetch(endpoint, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+        body,
+      });
+      if (response.ok) {
+        sent += count;
+        continue;
+      }
       // The server names the right host when dt-url is the app domain (*.apps.*), so pass its message on.
-      const body = (await response.text()).slice(0, 1000);
-      command("warning", `Flaky Radar upload failed: HTTP ${response.status} from ${endpoint.origin}. ${body}`);
-      return;
+      const message = (await response.text()).slice(0, 1000);
+      const cap = response.status === 413 ? ` Each request is capped at ${MAX_REQUEST_BYTES} bytes.` : "";
+      failure = `HTTP ${response.status} from ${endpoint.origin}. ${message}${cap}`.replace(/\s+/g, " ");
+    } catch (error) {
+      const cause = error instanceof Error && error.cause instanceof Error ? `: ${error.cause.message}` : "";
+      failure = `${endpoint.origin} is unreachable (${error instanceof Error ? error.message : String(error)}${cause}).`;
     }
+    command("warning", `Flaky Radar upload failed: ${failure} ${total - sent} of ${total} events not sent.`);
+    return;
   }
   console.log(`Flaky Radar: uploaded ${parsed.events.length} ${parsed.format} attempts to ${endpoint.origin}`);
 }

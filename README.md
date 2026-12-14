@@ -39,8 +39,11 @@ Store the token as an organization secret, so every repo can use it. Personal ac
 - The step never fails the job. A missing report, an unknown format or a failed upload is a warning, and the step
   exits 0.
 - Pull requests from forks get no secrets: the step skips with a notice.
-- It uploads once and does not retry. If the app domain is used as `dt-url`, the warning repeats the server's
-  message, which names the right host.
+- Events go out in as few requests as possible, each at most 1,000,000 bytes. The step does not retry. At the first
+  failed request (413, 429, 5xx, any other error status, or an unreachable endpoint) it sends nothing more and warns
+  with the status, the server's message and how many events were not sent. A 413 warning also names the byte cap. If
+  the app domain is used as `dt-url`, the warning repeats the server's message, which names the right host.
+- The token is only sent in the `Authorization` header and is never logged.
 - On `pull_request` runs, `vcs.ref.head.revision` is the PR head commit and `flaky.vcs.ref.merge.revision` is
   `GITHUB_SHA`, the merge commit GitHub tests. `vcs.ref.base.revision` and `vcs.ref.base.name` are the PR base.
 
